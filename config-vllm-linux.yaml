@@ -1,0 +1,114 @@
+# vLLM Semantic Router v0.2 (Athena) - Linux / vLLM Config
+# Two-model setup: local Qwen2.5-Coder (vLLM) + Gemini 2.5 Pro (SaaS)
+#
+# This config is for Linux with NVIDIA GPUs using vLLM as the local model server.
+# For Apple Silicon with MLX, use config.yaml instead.
+#
+# Architecture:
+#   Client -> Envoy (port 8899) -> ExtProc (Go router) -> Backend Model
+
+version: v0.1
+
+listeners:
+  - name: "http-8899"
+    address: "0.0.0.0"
+    port: 8899
+    timeout: "300s"
+
+providers:
+  models:
+    # Local model: Qwen2.5-Coder 32B (AWQ 4-bit) via vLLM
+    # Served by vLLM on port 8000, OpenAI-compatible
+    # Swap this for any model vLLM supports — just match the name to what vLLM reports
+    - name: "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ"
+      param_size: "32b"
+      endpoints:
+        - name: "vllm-local"
+          weight: 100
+          endpoint: "host.containers.internal:8000"
+          protocol: "http"
+      capabilities: ["coding", "debugging", "refactoring"]
+      quality_score: 0.82
+      pricing:
+        currency: "USD"
+        prompt_per_1m: 0.0
+        completion_per_1m: 0.0
+
+    # SaaS model: Gemini 2.5 Pro via Google GenAI OpenAI-compatible API
+    # Replace <YOUR_GEMINI_API_KEY> with your actual key from https://aistudio.google.com/
+    - name: "gemini-2.5-pro"
+      param_size: "400b"
+      endpoints:
+        - name: "gemini-primary"
+          weight: 100
+          endpoint: "generativelanguage.googleapis.com/v1beta/openai"
+          protocol: "https"
+      access_key: "<YOUR_GEMINI_API_KEY>"
+      capabilities: ["reasoning", "math", "analysis", "coding", "creative"]
+      quality_score: 0.95
+      pricing:
+        currency: "USD"
+        prompt_per_1m: 1.25
+        completion_per_1m: 10.00
+
+  default_model: "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ"
+
+# Signal-based routing decisions — same signals work regardless of backend
+signals:
+  keywords:
+    - name: "reasoning_keywords"
+      operator: "OR"
+      keywords:
+        - "prove"
+        - "derive"
+        - "theorem"
+        - "induction"
+        - "formal verification"
+        - "proof by contradiction"
+      case_sensitive: false
+
+    - name: "coding_keywords"
+      operator: "OR"
+      keywords:
+        - "implement"
+        - "refactor"
+        - "debug"
+        - "function"
+        - "class"
+        - "import"
+      case_sensitive: false
+
+decisions:
+  - name: "reasoning-route"
+    description: "Route complex reasoning tasks to Gemini 2.5 Pro"
+    priority: 100
+    rules:
+      operator: "OR"
+      conditions:
+        - type: "keyword"
+          name: "reasoning_keywords"
+    modelRefs:
+      - model: "gemini-2.5-pro"
+        use_reasoning: true
+
+  - name: "coding-route"
+    description: "Route coding tasks to local Qwen2.5-Coder"
+    priority: 80
+    rules:
+      operator: "OR"
+      conditions:
+        - type: "keyword"
+          name: "coding_keywords"
+    modelRefs:
+      - model: "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ"
+        use_reasoning: false
+
+  - name: "default-route"
+    description: "Default route to local model for cost savings"
+    priority: 1
+    rules:
+      operator: "AND"
+      conditions: []
+    modelRefs:
+      - model: "Qwen/Qwen2.5-Coder-32B-Instruct-AWQ"
+        use_reasoning: false

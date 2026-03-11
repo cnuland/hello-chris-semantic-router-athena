@@ -1,0 +1,118 @@
+# vLLM Semantic Router v0.2 (Athena) - Local Development Config
+# Two-model setup: local Qwen3-Coder-Next (MLX) + Gemini 2.5 Pro (SaaS)
+#
+# Architecture:
+#   Client -> Envoy (port 8899) -> ExtProc (Go router) -> Backend Model
+#
+# The Go router classifies requests by signals (keywords, embeddings, domain,
+# complexity, etc.) and decisions route to the appropriate model.
+
+version: v0.1
+
+listeners:
+  - name: "http-8899"
+    address: "0.0.0.0"
+    port: 8899
+    timeout: "300s"
+
+providers:
+  models:
+    # Local model: Qwen3-Coder-Next 80B (4-bit) via MLX server
+    # Served by mlx_lm.server on port 8000, OpenAI-compatible
+    - name: "mlx-community/Qwen3-Coder-Next-4bit"
+      param_size: "80b"
+      endpoints:
+        - name: "mlx-local"
+          weight: 100
+          endpoint: "host.containers.internal:8000"
+          protocol: "http"
+      capabilities: ["coding", "debugging", "refactoring"]
+      quality_score: 0.85
+      pricing:
+        currency: "USD"
+        prompt_per_1m: 0.0
+        completion_per_1m: 0.0
+
+    # SaaS model: Gemini 2.5 Pro via Google GenAI OpenAI-compatible API
+    # Replace <YOUR_GEMINI_API_KEY> with your actual key from https://aistudio.google.com/
+    - name: "gemini-2.5-pro"
+      param_size: "400b"
+      endpoints:
+        - name: "gemini-primary"
+          weight: 100
+          endpoint: "generativelanguage.googleapis.com/v1beta/openai"
+          protocol: "https"
+      access_key: "<YOUR_GEMINI_API_KEY>"
+      capabilities: ["reasoning", "math", "analysis", "coding", "creative"]
+      quality_score: 0.95
+      pricing:
+        currency: "USD"
+        prompt_per_1m: 1.25
+        completion_per_1m: 10.00
+
+  default_model: "mlx-community/Qwen3-Coder-Next-4bit"
+
+# Signal-based routing decisions
+# Signals detect patterns in requests. Decisions consume signals and choose a model.
+# Higher priority numbers evaluate first.
+signals:
+  keywords:
+    - name: "reasoning_keywords"
+      operator: "OR"
+      keywords:
+        - "prove"
+        - "derive"
+        - "theorem"
+        - "induction"
+        - "formal verification"
+        - "proof by contradiction"
+      case_sensitive: false
+
+    - name: "coding_keywords"
+      operator: "OR"
+      keywords:
+        - "implement"
+        - "refactor"
+        - "debug"
+        - "function"
+        - "class"
+        - "import"
+      case_sensitive: false
+
+decisions:
+  # High-complexity reasoning -> Gemini Pro (most capable)
+  - name: "reasoning-route"
+    description: "Route complex reasoning tasks to Gemini 2.5 Pro"
+    priority: 100
+    rules:
+      operator: "OR"
+      conditions:
+        - type: "keyword"
+          name: "reasoning_keywords"
+    modelRefs:
+      - model: "gemini-2.5-pro"
+        use_reasoning: true
+
+  # Coding tasks -> local Qwen3 (free, fast, specialized for code)
+  - name: "coding-route"
+    description: "Route coding tasks to local Qwen3-Coder-Next"
+    priority: 80
+    rules:
+      operator: "OR"
+      conditions:
+        - type: "keyword"
+          name: "coding_keywords"
+    modelRefs:
+      - model: "mlx-community/Qwen3-Coder-Next-4bit"
+        use_reasoning: false
+
+  # Default catch-all -> local Qwen3 (cost-effective)
+  - name: "default-route"
+    description: "Default route to local model for cost savings"
+    priority: 1
+    rules:
+      operator: "AND"
+      conditions: []
+    modelRefs:
+      - model: "mlx-community/Qwen3-Coder-Next-4bit"
+        use_reasoning: false
